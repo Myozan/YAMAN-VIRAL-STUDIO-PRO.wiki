@@ -40,7 +40,7 @@ This endpoint is an operational diagnostic, not an authentication boundary. Unti
 - Implemented: `tools/restore_workspace.py` validates SQLite integrity and requires explicit `--confirm-restore`; stop the application before restoring.
 - Validated: two independent Windows Uvicorn processes registered in the same disposable local SQLite database; both health endpoints saw both workers and reported fresh heartbeats.
 - Validated: backup/restore round trip against a disposable SQLite database and workspace media fixture.
-- Validated: full test suite — 102 passed, 2 skipped; Python compile, JavaScript syntax, PWA manifest JSON and `git diff --check` passed.
+- Validated: full test suite — 103 passed, 2 skipped; Python compile, JavaScript syntax, PWA manifest JSON and `git diff --check` passed.
 - Pending: real two-Uvicorn-process lease-expiry failover with a long-running handler and the production 90-second lease.
 - Pending: long FFmpeg/Whisper interruption test using a disposable media fixture.
 - Pending: moving Autopilot scheduled and manual runs into the durable queue. The existing scheduler still executes its cycle in a process-local thread and must not be treated as durable.
