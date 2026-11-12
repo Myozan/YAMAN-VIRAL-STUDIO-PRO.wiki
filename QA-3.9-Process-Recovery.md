@@ -1,53 +1,59 @@
-# QA 3.9 — Process Recovery & Backup Integrity
+# QA 3.9 — Production Reliability & NAS Recovery
 
-## Purpose
+## Scope
 
 QA 3.9 hardens worker-crash cleanup and backup integrity on top of QA 3.8. Product version remains v1.8.0.
 
-## FFmpeg process ownership
+## Media child-process lifecycle
 
-- Media commands use `app.process_control.run_media_process`.
-- On Windows, each encoder process is assigned to a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
-- When a worker is forcibly terminated, Windows closes its Job Object handle and terminates the associated FFmpeg process tree.
-- If process assignment fails, the encoder is terminated and the media operation fails rather than leaving an unmanaged process.
-- The shared runner is wired into the main render pipeline and face-tracked framing.
-- This guarantee is specifically verified for Windows worker processes; it is not a multi-host process supervisor.
+- Added `app/process_control.py` with a shared media subprocess runner.
+- On Windows, each media child is assigned to a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+- When the worker exits normally, times out, or is forcibly terminated, closing the Job Object terminates its FFmpeg process tree.
+- FFmpeg invocations in the main render pipeline and face-tracked framing now use the managed runner.
+- If Windows refuses Job Object assignment, the child is terminated and the operation fails rather than leaving an untracked encoder running.
+- This is a Windows-specific process-tree guarantee; it does not claim distributed or cross-host process supervision.
 
-## Verified backup manifest v2
+## Backup format v2
 
-- Each workspace file and SQLite snapshot includes byte size and SHA-256 digest.
-- Backup copies are read back and compared with their source before the manifest is finalized.
-- The manifest is atomically renamed into place last, so an interrupted backup without a complete manifest is rejected by restore.
-- SQLite uses the online backup API and is staged on local temporary storage before the NAS copy.
-- Restore preflights all file paths, checksums, sizes and SQLite integrity before modifying the target.
-- Restored workspace files are copied to temporary files and atomically replaced.
-- Restore remains backward-compatible with v1 snapshots, which do not include hashes.
+- Backup manifest format is now v2 and records SHA-256 plus byte size for each copied workspace file and SQLite snapshot.
+- Every copied file is read back and compared with its source hash before the manifest is finalized.
+- The manifest is written through a temporary file and atomically renamed last. An interrupted backup without a complete manifest is not restorable.
+- SQLite databases are still snapshotted with SQLite's online backup API into local temporary storage before copying to the destination.
+- Restore preflights every file path, file hash, database hash and SQLite integrity before changing the target workspace.
+- Workspace files are restored through temporary files and atomic replacement.
+- Restore remains backward-compatible with v1 snapshots; v1 snapshots do not have file hashes.
+- Restore still requires `--confirm-restore` and all YAMAN processes must be stopped first.
 
-## Production lease validation
+## Validation performed
 
-The Windows integration test uses production defaults:
+- Windows worker-kill test confirms the FFmpeg child exits when its parent worker is forcibly terminated.
+- Production-default lease integration test uses the configured 90-second lease, 15-second task heartbeat, 10-second worker heartbeat and 45-second stale-worker threshold. A second Uvicorn process reclaims and completes the task after the first is killed.
+- Backup/restore round-trip test verifies restored file and SQLite contents.
+- Tampered snapshot test confirms checksum rejection occurs before any target workspace file is changed.
+- Existing FFmpeg render/replay smoke test remains in place.
+- The worker-kill test uses a synthetic live FFmpeg input; a full production-length Whisper transcription plus render interrupted mid-job remains a separate soak test.
+- Full Windows/Python 3.12 suite: **130 passed, 2 skipped (132 total)**. The two skips are the existing Windows symlink privilege tests.
+- Static validation passed: `compileall` for app/tests/tools, Node syntax checks for `web/app.js` and `web/sw.js`, PWA manifest JSON parsing and `git diff --check`.
 
-| Setting | Default |
-|---|---:|
-| Task lease | 90 seconds |
-| Task lease heartbeat | 15 seconds |
-| Worker heartbeat | 10 seconds |
-| Stale worker threshold | 45 seconds |
-| Global active tasks | 1 |
+## NAS production rehearsal
 
-Two independent Uvicorn processes share one disposable local SQLite database. The first claims a task and is forcibly terminated; the second waits for lease expiry, reclaims the task and completes it. The test verifies retry attempt count and SQLite integrity.
+- No physical NAS share was mounted or mapped on the Windows test machine during this run.
+- Local disposable-destination backup/restore tests do not prove NAS permissions, network interruption behavior, throughput or hardware reliability.
+- Before production sign-off, run the backup against the actual UNC share and restore into a separate disposable workspace on that share.
+- Never place the live SQLite WAL database itself on the NAS; only copy the SQLite online snapshot.
 
-## NAS rehearsal boundary
+## Operational commands
 
-The QA host had no mapped network share. Local disposable backup/restore tests do not certify a physical NAS, SMB permissions, network interruption behavior, throughput or hardware reliability.
-
-For production sign-off, run backup to the actual UNC share and restore into a separate disposable workspace on that share. Never place the live SQLite WAL database on the NAS.
-
-## Commands
+Backup to a verified NAS share:
 
 ```powershell
 python tools/backup_workspace.py --destination "\\NAS\YamanBackups"
+```
+
+Restore to a separate test workspace first:
+
+```powershell
 python tools/restore_workspace.py --snapshot "<snapshot-folder>" --workspace ".\workspace-restore-test" --confirm-restore
 ```
 
-Stop all YAMAN/Uvicorn processes before restoring into the production workspace.
+Stop every YAMAN/Uvicorn process before restoring into the production workspace.
